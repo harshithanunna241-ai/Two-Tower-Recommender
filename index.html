@@ -1,0 +1,592 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie Recommender</title>
+
+<style>
+:root {
+  --bg: #0f1220;
+  --card: #1a1f36;
+  --text: #e8eaf6;
+  --muted: #8b92b8;
+  --accent: #6c8cff;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, Segoe UI, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+header {
+  padding: 28px 20px 8px;
+  text-align: center;
+}
+
+header h1 { margin: 0 0 6px; font-size: 1.8rem; }
+header p { margin: 0; color: var(--muted); }
+
+.controls {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 20px;
+}
+
+input, select, button {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #2c3355;
+  background: var(--card);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+button {
+  background: var(--accent);
+  border: none;
+  color: white;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+button:hover { opacity: .9; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 20px;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 20px 40px;
+}
+
+.panel {
+  background: var(--card);
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.panel h2 { margin-top: 0; font-size: 1.1rem; }
+
+ol, ul { padding-left: 20px; margin: 0; }
+
+li {
+  padding: 7px 0;
+  border-bottom: 1px solid #262c4d;
+}
+
+li:last-child { border-bottom: none; }
+
+.score {
+  float: right;
+  color: var(--muted);
+  font-size: .85rem;
+}
+
+.msg { text-align: center; color: var(--muted); padding: 10px; }
+.err { color: #ff7b7b; }
+
+/* Clickable movie items */
+.movie-link {
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  transition: color .2s;
+}
+
+.movie-link:hover {
+  color: #91aaff;
+  text-decoration: underline;
+}
+
+/* Movie details popup */
+.modal-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,.75);
+  z-index: 1000;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+
+.modal {
+  background: #1a1f36;
+  border: 1px solid #343c64;
+  border-radius: 16px;
+  padding: 25px;
+  width: 100%;
+  max-width: 420px;
+  box-shadow: 0 10px 40px rgba(0,0,0,.4);
+}
+
+.modal h2 {
+  margin-top: 0;
+  margin-bottom: 15px;
+}
+
+.modal p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.imdb-btn {
+  display: inline-block;
+  background: #f5c518;
+  color: #111;
+  padding: 12px 18px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: bold;
+  margin-top: 12px;
+}
+
+.close-btn {
+  background: #3a4272;
+  margin-top: 15px;
+  width: 100%;
+}
+
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>🎬 Movie Recommender</h1>
+  <p>Two-Tower neural model · personalised for each user</p>
+</header>
+
+<div class="controls">
+  <input id="userId" type="number" min="1" placeholder="User ID" value="1">
+  <select id="k">
+    <option>5</option>
+    <option selected>10</option>
+    <option>20</option>
+  </select>
+  <button onclick="load()">Get recommendations</button>
+  <button onclick="randomUser()" style="background:#3a4272">Random user</button>
+</div>
+
+<div id="status" class="msg"></div>
+
+<div class="grid">
+  <div class="panel">
+    <h2>Recommended for you</h2>
+    <ol id="recs"></ol>
+  </div>
+
+  <div class="panel">
+    <h2>Movies this user liked</h2>
+    <ul id="history"></ul>
+  </div>
+</div>
+
+<!-- Movie popup -->
+<div class="modal-overlay" id="movieModal" onclick="closeOutside(event)">
+  <div class="modal">
+    <h2 id="modalTitle"></h2>
+    <p id="modalInfo"></p>
+    <a id="imdbLink" class="imdb-btn" target="_blank" rel="noopener noreferrer">
+      Search on IMDb ↗
+    </a>
+    <button class="close-btn" onclick="closeModal()">Close</button>
+  </div>
+</div>
+
+<script>
+let userIds = [];
+
+async function api(path) {
+  const res = await fetch(`http://127.0.0.1:8006${path}`);
+  if (!res.ok) {
+    const e = await res.json().catch(() => ({}));
+    throw new Error(e.detail || "Request failed");
+  }
+  return res.json();
+}
+
+function escapeHTML(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[char]));
+}
+
+async function init() {
+  try {
+    const d = await api("/api/users?limit=1000");
+    userIds = d.user_ids;
+
+    if (userIds.length) {
+      document.getElementById("userId").placeholder =
+        `User ID (${userIds[0]} - ${userIds[userIds.length-1]})`;
+    }
+  } catch (e) {
+    setStatus("Backend not reachable: " + e.message, true);
+  }
+}
+
+function setStatus(text, isErr) {
+  const el = document.getElementById("status");
+  el.textContent = text;
+  el.className = "msg" + (isErr ? " err" : "");
+}
+
+function randomUser() {
+  if (!userIds.length) return;
+
+  document.getElementById("userId").value =
+    userIds[Math.floor(Math.random() * userIds.length)];
+
+  load();
+}
+
+function showMovie(title, value, type) {
+  document.getElementById("modalTitle").textContent = title;
+
+  let description;
+
+  if (type === "recommendation") {
+    description = "Model recommendation score: " + value;
+  } else {
+    description = "User rating: " + value + " / 5";
+  }
+
+  document.getElementById("modalInfo").textContent = description;
+
+  document.getElementById("imdbLink").href =
+    "https://www.imdb.com/find/?q=" + encodeURIComponent(title);
+
+  document.getElementById("movieModal").style.display = "flex";
+}
+
+function closeModal() {
+  document.getElementById("movieModal").style.display = "none";
+}
+
+function closeOutside(event) {
+  if (event.target.id === "movieModal") {
+    closeModal();
+  }
+}
+
+document.addEventListener("keydown", function(event) {
+  if (event.key === "Escape") closeModal();
+});
+
+async function load() {
+  const id = document.getElementById("userId").value;
+  const k = document.getElementById("k").value;
+
+  if (!id) {
+    setStatus("Enter a user ID", true);
+    return;
+  }
+
+  setStatus("Loading recommendations...");
+
+  try {
+    const [rec, hist] = await Promise.all([
+      api(`/api/recommend/${id}?k=${k}`),
+      api(`/api/history/${id}?limit=10`)
+    ]);
+
+    // Recommended movies
+    document.getElementById("recs").innerHTML =
+      rec.recommendations.map((r, index) => `
+        <li>
+          <a href="#" class="movie-link"
+             onclick="showMovie('${escapeHTML(r.title).replace(/'/g, "\\'")}', '${escapeHTML(r.score)}', 'recommendation'); return false;">
+             ${escapeHTML(r.title)}
+          </a>
+          <span class="score">${escapeHTML(r.score)}</span>
+        </li>
+      `).join("");
+
+    // User liked movies
+    document.getElementById("history").innerHTML =
+      hist.liked.length
+      ? hist.liked.map(m => `
+        <li>
+          <a href="#" class="movie-link"
+             onclick="showMovie('${escapeHTML(m.title).replace(/'/g, "\\'")}', '${escapeHTML(m.rating)}', 'history'); return false;">
+             ${escapeHTML(m.title)}
+          </a>
+          <span class="score">⭐ ${escapeHTML(m.rating)}</span>
+        </li>
+      `).join("")
+      : "<li>No highly rated movies found</li>";
+
+    setStatus("");
+
+  } catch (e) {
+    setStatus(e.message, true);
+  }
+}
+
+init();
+</script>
+
+</body>
+</html>
+
+<style>
+:root {
+  --bg: #0f1220;
+  --card: #1a1f36;
+  --text: #e8eaf6;
+  --muted: #8b92b8;
+  --accent: #6c8cff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, Segoe UI, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+header {
+  padding: 28px 20px 8px;
+  text-align: center;
+}
+
+header h1 {
+  margin: 0 0 6px;
+  font-size: 1.8rem;
+}
+
+header p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.controls {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 20px;
+}
+
+input,
+select,
+button {
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid #2c3355;
+  background: var(--card);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+button {
+  background: var(--accent);
+  border: none;
+  color: white;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+button:hover {
+  opacity: .9;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 20px;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 20px 40px;
+}
+
+.panel {
+  background: var(--card);
+  border-radius: 12px;
+  padding: 18px;
+}
+
+.panel h2 {
+  margin-top: 0;
+  font-size: 1.1rem;
+}
+
+ol,
+ul {
+  padding-left: 20px;
+  margin: 0;
+}
+
+li {
+  padding: 7px 0;
+  border-bottom: 1px solid #262c4d;
+}
+
+li:last-child {
+  border-bottom: none;
+}
+
+/* Movie list with posters */
+
+.movie-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #262c4d;
+}
+
+.movie-poster {
+  width: 55px;
+  height: 78px;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #303653;
+  flex-shrink: 0;
+}
+
+.movie-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.movie-details .score {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: .85rem;
+}
+
+/* Clickable movie names */
+
+.movie-link {
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  transition: color .2s;
+}
+
+.movie-link:hover {
+  color: #91aaff;
+  text-decoration: underline;
+}
+
+.msg {
+  text-align: center;
+  color: var(--muted);
+  padding: 10px;
+}
+
+.err {
+  color: #ff7b7b;
+}
+
+/* Movie details popup */
+
+.modal-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .75);
+  z-index: 1000;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+}
+
+.modal {
+  background: #1a1f36;
+  border: 1px solid #343c64;
+  border-radius: 16px;
+  padding: 25px;
+  width: 100%;
+  max-width: 420px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .4);
+  text-align: center;
+}
+
+.modal h2 {
+  margin-top: 0;
+  margin-bottom: 15px;
+}
+
+.modal p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+/* Large movie poster inside popup */
+
+.modal-poster {
+  display: block;
+  width: 150px;
+  height: 220px;
+  object-fit: cover;
+  border-radius: 10px;
+  margin: 0 auto 18px;
+  background: #303653;
+}
+
+/* IMDb button */
+
+.imdb-btn {
+  display: inline-block;
+  background: #f5c518;
+  color: #111;
+  padding: 12px 18px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: bold;
+  margin-top: 12px;
+}
+
+.imdb-btn:hover {
+  background: #e5b900;
+}
+
+/* Close button */
+
+.close-btn {
+  background: #3a4272;
+  margin-top: 15px;
+  width: 100%;
+}
+
+/* Mobile layout */
+
+@media (max-width: 600px) {
+  .grid {
+    grid-template-columns: 1fr;
+    padding: 0 12px 30px;
+  }
+
+  .controls {
+    padding: 15px 10px;
+  }
+
+  header h1 {
+    font-size: 1.5rem;
+  }
+}
+</style>
+
